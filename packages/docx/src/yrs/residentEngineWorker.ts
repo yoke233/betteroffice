@@ -688,12 +688,17 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             (command.kind === 'selectPoint' || command.kind === 'extendSelection' || command.kind === 'navigate')) {
             changes.selectionContext = true;
           }
-          if (command.kind === 'setFontEnvironment' && checked.status === 'ready') {
-            try {
-              preparedFonts.set(checked.prepared, await fonts.prepare(command.payload as DocxFontEnvironment));
-            } catch (error) {
-              if (isEngineTrap(error)) throw error;
-              return { status: 'refused' as const, reason: 'invalid-font-environment', selection: hooks.selection(), editState: hooks.editState() };
+          if (checked.status === 'ready') {
+            const accepted = checked.prepared.command;
+            const environment = accepted.kind === 'setFontEnvironment' ? accepted.payload
+              : accepted.kind === 'formatRange' ? accepted.payload.fontEnvironment : undefined;
+            if (environment) {
+              try {
+                preparedFonts.set(checked.prepared, await fonts.prepare(environment));
+              } catch (error) {
+                if (isEngineTrap(error)) throw error;
+                return { status: 'refused' as const, reason: 'invalid-font-environment', selection: hooks.selection(), editState: hooks.editState() };
+              }
             }
           }
           if (checked.status !== 'ready') (changes.causes ??= new Set()).add('other');
@@ -706,9 +711,8 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
       },
       async apply(command, context) {
         engine.takeBaseLatinMiss?.();
-        if (command.command.kind === 'setFontEnvironment') {
-          const prepared = preparedFonts.get(command);
-          if (!prepared) throw new Error('Worker font environment was not prepared');
+        const prepared = preparedFonts.get(command);
+        if (prepared) {
           const snapshot = fonts.commit(prepared, (faces, chains, progressive) => {
             engine.clearFonts();
             glyphCache = null;
@@ -743,7 +747,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           forgetRequirementsCache();
         }
         const result = await hooks.apply(command, context);
-        if (result.status === 'applied' || (result.status === 'noop' && ['setRenderEnvironment', 'setFontEnvironment'].includes(command.command.kind))) {
+        if (prepared || result.status === 'applied' || (result.status === 'noop' && command.command.kind === 'setRenderEnvironment')) {
           try { relayout(); } catch (error) {
             if (isEngineTrap(error)) throw error;
             throw projectionFailure = new SessionFailure('message', `Projection failed after ${command.command.kind}: ${error instanceof Error ? error.message : String(error)}`);

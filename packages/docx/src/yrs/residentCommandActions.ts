@@ -134,7 +134,7 @@ function validDelta(value: unknown): value is YrsInlineFormatDelta {
     color: nullable((entry) => fields(entry, { rgb: string, themeColor: string }) &&
       object(entry) && ((typeof entry.rgb === 'string') !== (typeof entry.themeColor === 'string'))),
     highlight: nullable(string), fontSize: nullable(positive),
-    fontFamily: nullable((entry) => fields(entry, { ascii: string, hAnsi: string }) && object(entry) && string(entry.ascii)),
+    fontFamily: nullable((entry) => fields(entry, { ascii: string, hAnsi: string, eastAsia: string }) && object(entry) && string(entry.ascii)),
     other: (entry) => object(entry) && json(entry) && Object.keys(entry).every((key) => !PROTECTED_MARKS.has(key)),
   });
 }
@@ -279,7 +279,7 @@ const DOCX_COMMAND_POLICIES = {
   selectPoint: { keys: ['page', 'x', 'y', 'layoutRevision', 'frameEpoch', 'clickCount', 'modifiers', 'story', 'cellId'], exact: true },
   extendSelection: { keys: ['page', 'x', 'y', 'layoutRevision', 'frameEpoch', 'clickCount', 'modifiers', 'story', 'cellId'], exact: true },
   deleteBackward: { keys: ['count'] }, deleteForward: { keys: ['count'] }, paragraphBreak: { keys: [] }, lineBreak: { keys: [] },
-  toggleMark: { keys: ['mark'] }, formatRange: { keys: ['delta'] }, clearFormatting: { keys: [] },
+  toggleMark: { keys: ['mark'] }, formatRange: { keys: ['delta', 'fontEnvironment'] }, clearFormatting: { keys: [] },
   setParagraphAttrs: { keys: ['attrs'] }, applyParagraphStyle: { keys: ['styleId'] },
   setReadOnly: { keys: ['readOnly'], exact: true },
   setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'reservations'], exact: true },
@@ -409,6 +409,10 @@ function validCommandIntent(
       break;
     case 'formatSelection': case 'formatRange':
       if (!validDelta(payload.delta)) return refuse('invalid-formatting');
+      if (command.kind === 'formatRange' && payload.fontEnvironment !== undefined) {
+        if (!environment?.supportsFontEnvironment) return refuse('unsupported-command');
+        if (!validFontEnvironment(payload.fontEnvironment)) return refuse('invalid-font-environment');
+      }
       break;
     case 'setParagraphAttrs':
       if (!validParagraphAttrs(payload.attrs)) return refuse('invalid-paragraph-attrs');

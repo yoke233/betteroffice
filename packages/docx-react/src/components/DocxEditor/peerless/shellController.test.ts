@@ -164,22 +164,25 @@ test('shell snapshots change for status, preview, painted preview, error, mode a
   controller.attach(binding); changed();
 });
 
-test('font selection prepares measurement before formatting and rejects replacement', async () => {
+test('font selection sends the font environment with formatting and rejects replacement', async () => {
   const { controller, binding, viewStore } = fixture();
   const state = viewStore.getSnapshot();
   viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection: null,
     editState: { ...state.editState!, toolbar: PLAIN_CONTEXT } });
-  const order: string[] = [];
-  const format = mock(() => { order.push('format'); return { status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }; });
-  const fonts = { faces: [], families: ['Times New Roman'], chains: { 'times new roman|0|0': [0] } };
-  const submit = mock(() => { order.push('environment'); return { status: 'submitted', ticket: { ack: Promise.resolve({ status: 'noop' }) } }; });
-  binding.commands = { format, submit } as never;
-  const prepareFontFamily = mock(async (family: string): Promise<typeof fonts | void> => { order.push(family); return fonts; });
+  const format = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }));
+  const fonts = { faces: [], families: ['Times New Roman'], chains: {} };
+  binding.commands = { format } as never;
+  const prepareFontFamily = mock(async (_family: string): Promise<typeof fonts | void> => fonts);
   controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, prepareFontFamily });
   controller.attach(binding);
   expect(await controller.commands.store.execute('fontFamily', { family: 'Times New Roman' })).toMatchObject({ ok: true });
-  expect(order).toEqual(['Times New Roman', 'environment', 'format']);
-  expect(submit).toHaveBeenCalledWith({ kind: 'setFontEnvironment', payload: fonts }, { fence: true });
+  expect(prepareFontFamily).toHaveBeenCalledWith('Times New Roman');
+  expect(format).toHaveBeenCalledWith({
+    kind: 'formatRange', payload: {
+      delta: { fontFamily: { ascii: 'Times New Roman', hAnsi: 'Times New Roman', eastAsia: 'Times New Roman' } },
+      fontEnvironment: fonts,
+    },
+  }, { fence: true });
   prepareFontFamily.mockImplementation(async () => { controller.detach(binding); });
   expect(await controller.commands.store.execute('fontFamily', { family: 'Arial' })).toMatchObject({ ok: false });
   expect(format).toHaveBeenCalledTimes(1);
@@ -475,7 +478,9 @@ test('font readiness updates choices and callbacks while screen paint waits for 
   const format = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }));
   binding.commands = { format } as never;
   expect(await controller.commands.store.execute('fontFamily', { family: 'Custom face' })).toMatchObject({ ok: true });
-  expect(format).toHaveBeenCalledWith({ kind: 'formatRange', payload: { delta: { fontFamily: { ascii: 'Custom face', hAnsi: 'Custom face' } } } }, { fence: true });
+  expect(format).toHaveBeenCalledWith({
+    kind: 'formatRange', payload: { delta: { fontFamily: { ascii: 'Custom face', hAnsi: 'Custom face', eastAsia: 'Custom face' } } },
+  }, { fence: true });
 });
 
 test('sync model APIs fail loudly and async reads flush worker input', async () => {

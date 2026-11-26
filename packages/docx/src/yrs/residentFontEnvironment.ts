@@ -2,7 +2,7 @@ import type { YrsResidentFontRegistration } from './index';
 import type { ProgressiveFontSpec } from './residentProgressiveFonts';
 
 export type DocxFontFace =
-  | { family: string; data: Uint8Array; weight?: string | number; style?: 'normal' | 'italic' | 'oblique' }
+  | { family: string; data: Uint8Array | Blob; weight?: string | number; style?: 'normal' | 'italic' | 'oblique' }
   | { family: string; substituteOf: number };
 
 export interface DocxFontEnvironment {
@@ -79,8 +79,10 @@ export function validFontEnvironment(value: unknown): value is DocxFontEnvironme
       if (!face || typeof face !== 'object' || !name(face.family)) return false;
       if ('substituteOf' in face) return Object.keys(face).every(key => ['family', 'substituteOf'].includes(key)) &&
         Number.isSafeInteger(face.substituteOf) && face.substituteOf >= 0 && face.substituteOf < index;
+      const size = face.data instanceof Uint8Array ? face.data.byteLength
+        : typeof Blob === 'function' && face.data instanceof Blob ? face.data.size : 0;
       return Object.keys(face).every(key => ['family', 'data', 'weight', 'style'].includes(key)) &&
-        face.data instanceof Uint8Array && face.data.byteLength >= 12 && face.data.byteLength <= 64 * 1024 * 1024 &&
+        size >= 12 && size <= 64 * 1024 * 1024 &&
         (face.weight === undefined || /^(normal|bold|[1-9]\d{0,2}|1000)$/.test(String(face.weight))) &&
         (face.style === undefined || ['normal', 'italic', 'oblique'].includes(face.style));
     }) && !!env.chains && typeof env.chains === 'object' && !Array.isArray(env.chains) &&
@@ -141,7 +143,8 @@ export class ResidentSessionFonts {
     for (const [slot, face] of environment.faces.entries()) {
       if ('substituteOf' in face) fonts.push({ substituteOf: face.substituteOf, family: face.family });
       else {
-        const bytes = this.engine.decodeFont(face.data);
+        const data = face.data instanceof Uint8Array ? face.data : new Uint8Array(await face.data.arrayBuffer());
+        const bytes = this.engine.decodeFont(data);
         fonts.push(bytes);
         if (this.createFace && this.fontSet && !sliced.has(slot)) css.push(this.createFace(face.family, bytes, {
           weight: String(face.weight ?? 'normal'), style: face.style ?? 'normal',

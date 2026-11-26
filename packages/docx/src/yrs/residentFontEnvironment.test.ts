@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from 'bun:test';
+import { beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { preloadEditWasm } from './wasm/index';
@@ -77,7 +77,7 @@ for (const extension of ['woff', 'woff2']) {
       const envelope = {
         session: initial.session, incarnation: initial.incarnation, seq: 1,
         basis: { epoch: initial.epoch, version: initial.version }, kind: 'setFontEnvironment',
-        payload: { faces: [{ family: 'Liberation Sans', data: font(extension) }],
+        payload: { faces: [{ family: 'Liberation Sans', data: extension === 'woff2' ? new Blob([font(extension)]) : font(extension) }],
           chains: { 'liberation sans|0|0': [0] }, families: ['Liberation Sans'] },
       };
       const ack = await client.edit(envelope);
@@ -109,6 +109,44 @@ for (const extension of ['woff', 'woff2']) {
     }
   }, TIMEOUT);
 }
+
+test('font formatting produces one layout with the new font and rejects a broken face before editing', async () => {
+  const worker = startWorker();
+  const client = new ResidentEngineWorkerClient(worker);
+  try {
+    await client.openSource({ document: { package: { document: { content: [
+      { type: 'paragraph', content: [{ type: 'run', content: [{ type: 'text', text: 'Font test' }] }] },
+    ] } } } });
+    const initial = await client.commandInit({
+      session: 'font-format', incarnation: 1, epoch: 1, readOnly: false,
+      fonts: [font('ttf')], fontRegistrationSlots: true,
+      layoutInput: JSON.stringify({ bodyStory: 'body', regions: { sections: [{ properties: {} }] },
+        renderEnv: {}, measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' }, fontChains: { 'liberation sans|0|0': [0] } } }),
+      layoutWithRegions: true, layoutRevision: 1, extras: '{}', displayWindow: [0, 1],
+    });
+    const engine = worker.sessions[0]!;
+    const layout = spyOn(engine, 'layoutDocumentWithRegionsAfterEdit');
+    const at = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 };
+    const family = 'Liberation Sans';
+    const envelope = {
+      session: initial.session, incarnation: initial.incarnation, seq: 1,
+      basis: { epoch: initial.epoch, version: initial.version }, kind: 'formatRange',
+      payload: { selection: { anchor: at, focus: { ...at, offset: 'Font test'.length } }, delta: { fontFamily: { ascii: family } },
+        fontEnvironment: { faces: [{ family, data: new Blob([new Uint8Array(24)]) }],
+          chains: { 'liberation sans|0|0': [0] }, families: [family] } },
+    };
+    const refused = await client.edit(envelope);
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-font-environment' });
+    expect(refused.version).toBe(initial.version);
+    expect(layout).not.toHaveBeenCalled();
+    envelope.payload.fontEnvironment.faces[0]!.data = new Blob([font('ttf')]);
+    const ack = await client.edit({ ...envelope, seq: 2 });
+    expect(ack.outcomes[0]?.status).toBe('applied');
+    expect(ack.editState?.toolbar?.fontFamily).toBe(family);
+    expect(ack.frame?.payload.fontEnvironment).toEqual({ revision: 1, families: [family] });
+    expect(layout).toHaveBeenCalledTimes(1);
+  } finally { client.destroy(); }
+}, TIMEOUT);
 
 test('decoded worker fonts stay in their owning measurement session', async () => {
   const { createResidentEngineSession } = await import('./residentEngineSession');

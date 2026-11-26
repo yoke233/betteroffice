@@ -368,7 +368,7 @@ export interface DocxCommandPayloads {
   paragraphBreak: DocxSelectionIntent;
   lineBreak: DocxSelectionIntent;
   toggleMark: DocxSelectionIntent & { mark: YrsRunMark };
-  formatRange: DocxSelectionIntent & { selection: DocxCommandSelection; delta: YrsInlineFormatDelta };
+  formatRange: DocxSelectionIntent & { selection: DocxCommandSelection; delta: YrsInlineFormatDelta; fontEnvironment?: DocxFontEnvironment };
   clearFormatting: DocxSelectionIntent;
   setParagraphAttrs: DocxSelectionIntent & { attrs: YrsParagraphAttrs };
   applyParagraphStyle: DocxSelectionIntent & { styleId: string };

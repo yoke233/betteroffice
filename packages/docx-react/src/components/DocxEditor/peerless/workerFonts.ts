@@ -29,7 +29,10 @@ export function fontEnvironmentForRegistrations(fonts: YrsResidentFontRegistrati
   return { faces: fonts.map((font, index) => {
     if (!(font instanceof Uint8Array)) return { ...font };
     const style = styles.get(index);
-    return { family: style?.family ?? 'Liberation Sans', data: font,
+    // The intake log and worker dispatch can clone immutable Blob handles without copying font bytes.
+    const data = new Blob([font.buffer instanceof ArrayBuffer
+      ? new Uint8Array(font.buffer, font.byteOffset, font.byteLength) : font.slice()]);
+    return { family: style?.family ?? 'Liberation Sans', data,
       weight: style?.bold ? 'bold' : 'normal', style: style?.italic ? 'italic' : 'normal' };
   }), chains: structuredClone(chains), families: [...new Set([...families, ...Array.from(registeredStyles?.values() ?? [], face => face.family)])],
   ...(progressive.length ? { progressive: structuredClone(progressive) } : {}) };

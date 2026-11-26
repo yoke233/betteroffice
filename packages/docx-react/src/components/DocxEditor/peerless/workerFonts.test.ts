@@ -3,9 +3,13 @@ import { readFileSync } from 'node:fs';
 import * as fontManager from '@betteroffice/fonts';
 import { configureDefaultFonts } from '@betteroffice/docx/layout';
 import { customWorkerFontFaces, fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, uncoveredFontRequirements } from './workerFonts';
+import type { DocxFontEnvironment } from '@betteroffice/docx/yrs';
 
 afterEach(() => { mockFetch?.mockRestore(); configureDefaultFonts({}); });
 let mockFetch: ReturnType<typeof spyOn> | undefined;
+
+const faceBytes = (environment: DocxFontEnvironment) => Promise.all(environment.faces.filter(face => 'data' in face)
+  .map(async ({ data }) => data instanceof Uint8Array ? data : new Uint8Array(await data.arrayBuffer())));
 
 test('registered base-face descriptors survive worker font environments', () => {
   const face = { family: 'BetterOffice Base Latin', bold: false, italic: false };
@@ -69,11 +73,15 @@ test('custom WOFF and WOFF2 bytes pass unchanged to worker preparation', async (
   }
 });
 
-test('captured registrations become face slots with style chains and substitute identities', () => {
-  const environment = fontEnvironmentForRegistrations([Uint8Array.of(1), { family: 'Custom', substituteOf: 0 }],
+test('captured registrations preserve the selected bytes and substitute slots across dispatch', async () => {
+  const source = Uint8Array.of(9, 1, 8);
+  const environment = fontEnvironmentForRegistrations([source.subarray(1, 2), { family: 'Custom', substituteOf: 0 }],
     { 'custom|1|1': [0, 1] }, [{ key: 'custom|1|1', family: 'Custom', bold: true, italic: true }], ['Custom']);
-  expect(environment).toEqual({ faces: [{ family: 'Custom', data: Uint8Array.of(1), weight: 'bold', style: 'italic' },
+  source[1] = 2;
+  const dispatched = structuredClone(environment);
+  expect(dispatched).toMatchObject({ faces: [{ family: 'Custom', weight: 'bold', style: 'italic' },
     { family: 'Custom', substituteOf: 0 }], chains: { 'custom|1|1': [0, 1] }, families: ['Custom'] });
+  expect(await faceBytes(dispatched)).toEqual([Uint8Array.of(1)]);
 });
 
 for (const embedded of [false, true]) {
@@ -94,8 +102,8 @@ for (const embedded of [false, true]) {
         requirements: [{ key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false }],
         families: ['Calibri'], provider: fontManager.createFontProvider(), compat: undefined, signal: new AbortController().signal,
       });
-      expect(environment.faces[0]).toMatchObject({ family: 'Calibri', data: new Uint8Array(embedded ? data : custom) });
-      expect(environment.faces.filter(face => 'data' in face).map(face => face.data)).toEqual([
+      expect(environment.faces[0]).toMatchObject({ family: 'Calibri' });
+      expect(await faceBytes(environment)).toEqual([
         ...(embedded ? [new Uint8Array(data)] : []), new Uint8Array(custom), new Uint8Array(bundled),
       ]);
       expect(environment.chains['calibri|0|0']).toEqual(embedded ? [0, 1, 3, 4] : [0, 2, 3]);
@@ -124,7 +132,7 @@ test('a hosted subset reaches base Latin after embedded and app faces with the i
       families: ['Requested'], provider: undefined, compat: undefined, signal: new AbortController().signal,
     });
     expect(environment.chains['requested|0|0']).toEqual([0, 1, 2]);
-    expect(environment.faces.filter(face => 'data' in face).map(face => face.data)).toEqual([subset, subset, base]);
+    expect(await faceBytes(environment)).toEqual([subset, subset, base]);
   } finally { load.mockRestore(); }
 });
 
@@ -148,7 +156,8 @@ test('hosted WOFF and WOFF2 keep their compressed faces and chains for Greek tex
         families: ['Requested'], provider: undefined, compat: undefined, signal: new AbortController().signal,
       });
       expect(environment.chains['requested|0|0']).toEqual([0]);
-      expect(environment.faces).toEqual([{ family: 'Requested', data, weight: 'normal', style: 'normal' }]);
+      expect(environment.faces).toMatchObject([{ family: 'Requested', weight: 'normal', style: 'normal' }]);
+      expect(await faceBytes(environment)).toEqual([data]);
       expect(mockFetch).toHaveBeenCalledTimes(1);
       mockFetch.mockRestore();
     }
@@ -173,7 +182,7 @@ test('hosted Calibri excludes implicit worker substitutes while unhosted Cambria
     });
     expect(environment.chains['calibri|0|0']).toEqual([0]);
     expect(environment.chains['cambria|0|0']).toHaveLength(2);
-    expect(environment.faces.filter(face => 'data' in face).map(face => face.data)).toEqual([custom, bundled]);
+    expect(await faceBytes(environment)).toEqual([custom, bundled]);
   } finally { create.mockRestore(); }
 });
 
@@ -194,9 +203,12 @@ test('an unknown worker family gets the last-resort face unless the host serves 
         embedded: [], requirements: [{ key: 'custom|0|0', family: 'Custom', bold: false, italic: false }],
         families: ['Custom'], provider: undefined, compat: undefined, signal: new AbortController().signal,
       });
-      if (hosted) expect(environment.faces).toEqual([{ family: 'Custom', data: custom, weight: 'normal', style: 'normal' }]);
+      if (hosted) {
+        expect(environment.faces).toMatchObject([{ family: 'Custom', weight: 'normal', style: 'normal' }]);
+        expect(await faceBytes(environment)).toEqual([custom]);
+      }
       else {
-        expect(environment.faces.filter(face => 'data' in face).map(face => face.data)).toEqual([standIn]);
+        expect(await faceBytes(environment)).toEqual([standIn]);
         expect(environment.faces[1]).toEqual({ substituteOf: 0, family: 'Custom' });
       }
       expect(environment.chains['custom|0|0']).toEqual(hosted ? [0] : [1]);
@@ -219,10 +231,10 @@ test('a second document using the same face gets it whole after the first went t
   try {
     const first = await prepare();
     const sent = structuredClone(first);
-    expect(sent.faces.flatMap(face => 'data' in face ? [face.data.byteLength] : [])).toEqual([4096]);
-    expect(first.faces.flatMap(face => 'data' in face ? [face.data.buffer] : [])).toEqual([shared]);
+    const expected = [new Uint8Array(4096).fill(7)];
+    expect(await faceBytes(sent)).toEqual(expected);
     const second = await prepare();
-    expect(second.faces.flatMap(face => 'data' in face ? [face.data] : [])).toEqual([new Uint8Array(4096).fill(7)]);
+    expect(await faceBytes(second)).toEqual(expected);
     expect(shared.byteLength).toBe(4096);
     expect(copy).not.toHaveBeenCalled();
   } finally { create.mockRestore(); }

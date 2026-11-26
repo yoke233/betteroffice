@@ -90,11 +90,11 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
       {
         name: 'in-process-resident-worker',
         setup(build) {
-          build.onLoad({ filter: /\/docxWorker\.browser\.ts$/ }, () => ({
+          build.onLoad({ filter: /[/\\]docxWorker\.browser\.ts$/ }, () => ({
             contents: "import { startWorker } from './residentEngineWorker';\nstartWorker(self);\n",
             loader: 'ts',
           }));
-          build.onLoad({ filter: /\/rustDisplayList\.ts$/ }, () => ({
+          build.onLoad({ filter: /[/\\]rustDisplayList\.ts$/ }, () => ({
             contents: `
               export const encodeDisplayListFrameExtras = (...args) => testHarness.encodeDisplayListFrameExtras(...args);
               export const loadRustDisplayListQueryEngine = () => testHarness.loadRustDisplayListQueryEngine();
@@ -103,7 +103,7 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
             loader: 'js',
           }));
           build.onResolve({ filter: /.*/ }, ({ path, importer }) =>
-            importer.endsWith('/residentEngineWorker.ts') && path in STUBS
+            importer.replaceAll('\\', '/').endsWith('/residentEngineWorker.ts') && path in STUBS
               ? { path, namespace: 'resident-worker-stub' }
               : undefined
           );

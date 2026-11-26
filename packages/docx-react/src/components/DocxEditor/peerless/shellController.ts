@@ -583,20 +583,18 @@ export function createPeerlessShellController(initial: Options) {
       }
       if (id === 'fontFamily' || id === 'fontSize') {
         const current = ready();
-        if (id === 'fontFamily') {
-          const fonts = await options.prepareFontFamily?.((args as { family: string }).family);
+        const family = id === 'fontFamily' ? (args as DocxCommandArgs['fontFamily']).family : undefined;
+        const fonts = family === undefined ? undefined : await options.prepareFontFamily?.(family);
+        try {
           if (current !== binding) return { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
-          if (fonts) {
-            try {
-              const prepared = await settleCommand(current, current.commands.submit({ kind: 'setFontEnvironment', payload: fonts }, { fence: true }));
-              if (!prepared.ok) return prepared;
-              options.fontEnvironmentApplied?.(fonts);
-            } finally { fonts.faces.length = 0; }
-          }
-        }
-        const delta = id === 'fontFamily' ? { fontFamily: { ascii: (args as { family: string }).family, hAnsi: (args as { family: string }).family } } :
-          { fontSize: (args as { points: number }).points };
-        return settleCommand(current, current.commands.format({ kind: 'formatRange', payload: { delta } }, { fence: true }));
+          const delta = family === undefined ? { fontSize: (args as DocxCommandArgs['fontSize']).points } :
+            { fontFamily: { ascii: family, hAnsi: family, eastAsia: family } };
+          const result = await settleCommand(current, current.commands.format({
+            kind: 'formatRange', payload: { delta, ...(fonts ? { fontEnvironment: fonts } : {}) },
+          }, { fence: true }));
+          if (fonts && result.ok) options.fontEnvironmentApplied?.(fonts);
+          return result;
+        } finally { if (fonts) fonts.faces.length = 0; }
       }
       if (id === 'highlightColor') {
         const color = (args as DocxCommandArgs['highlightColor']).color;

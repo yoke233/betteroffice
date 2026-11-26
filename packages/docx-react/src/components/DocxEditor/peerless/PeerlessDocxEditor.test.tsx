@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { Blob as NativeBlob } from 'node:buffer';
 import { createRef, Profiler, startTransition, StrictMode, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import * as measurement from '@betteroffice/docx/layout';
 import * as utils from '@betteroffice/docx/utils';
@@ -243,9 +244,10 @@ class FakeWorker {
       };
       this.initial = { ...state, ...ack };
       response = { id: message.id, ok: true, commandAck: ack };
-      if (!refused && !cancelled && command.kind === 'setFontEnvironment') {
+      const environment = commandFontEnvironment(command);
+      if (!refused && !cancelled && environment) {
         response.fontEnvironmentEvent = { session: state.session, incarnation: state.incarnation, epoch: state.epoch,
-          phase: 'ready', revision: ++this.fontRevision, families: (command.payload as yrs.DocxCommandPayloads['setFontEnvironment']).families };
+          phase: 'ready', revision: ++this.fontRevision, families: environment.families };
       }
       if (this.holdEdits) {
         this.pendingReplies.push(response);
@@ -1389,9 +1391,17 @@ const PARAGRAPH_MARK = '@betteroffice/fonts/paragraph-mark';
 const calibriRequirement = { key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false };
 const arialRequirement = { key: 'arial|0|0', family: 'Arial', bold: false, italic: false };
 
+function commandFontEnvironment(command: yrs.DocxCommandEnvelope): yrs.DocxFontEnvironment | undefined {
+  if (command.kind === 'setFontEnvironment') return command.payload as yrs.DocxFontEnvironment;
+  if (command.kind === 'formatRange') return (command.payload as yrs.DocxCommandPayloads['formatRange']).fontEnvironment;
+  return undefined;
+}
+
 function fontEnvironmentChains() {
-  return requests.flatMap(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment'
-    ? [(request.command.payload as yrs.DocxCommandPayloads['setFontEnvironment']).chains] : []);
+  return requests.flatMap(request => {
+    const environment = request.type === 'edit' && commandFontEnvironment(request.command);
+    return environment ? [environment.chains] : [];
+  });
 }
 
 const fontRequirementQueries = () => requests.filter(request => request.type === 'fontRequirements').length;
@@ -1431,7 +1441,7 @@ test('an edit that brings a picked default family into the requirements sends no
   const init = requests.find(request => request.type === 'commandInit');
   if (init?.type !== 'commandInit') throw new Error('command initialization missing');
   expect(JSON.parse(init.request.extras).fontChains).not.toHaveProperty(PARAGRAPH_MARK);
-  selectWorkerText();
+  await selectWorkerText();
   await act(async () => { await ref.current!.commands.execute('fontFamily', { family: 'Calibri' }); });
   await waitFor(() => expect(fontEnvironmentChains()).toHaveLength(1));
   expect(fontEnvironmentChains()[0]).toHaveProperty('calibri|0|0');
@@ -1662,6 +1672,9 @@ test('a 404 URL font reports a recoverable error after the peerless editor opens
 });
 
 test('custom fonts fetch bytes for worker faces without global CSS and wait for composition', async () => {
+  const fixtureBlob = globalThis.Blob;
+  globalThis.Blob = NativeBlob as typeof Blob;
+  restorers.push(() => { globalThis.Blob = fixtureBlob; });
   const original = document.head.innerHTML;
   const fontBytes = new Uint8Array(16);
   new DataView(fontBytes.buffer).setUint32(0, 0x774f4632);
@@ -1685,14 +1698,20 @@ test('custom fonts fetch bytes for worker faces without global CSS and wait for 
   await act(async () => binding!.admission.settleComposition(reservation.slot, { text: 'x', target: reservation.target }));
   await waitFor(() => expect(onFontsLoaded).toHaveBeenCalledTimes(1));
   const fontCommand = requests.find(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment');
-  expect(fontCommand).toMatchObject({ command: { payload: { faces: [{ family: 'Custom', data: fontBytes }],
+  expect(fontCommand).toMatchObject({ command: { payload: { faces: [{ family: 'Custom' }],
     chains: { 'custom|0|0': [0] }, families: ['Custom'] } } });
+  if (fontCommand?.type !== 'edit') throw new Error('font environment missing');
+  const face = commandFontEnvironment(fontCommand.command)!.faces[0]!;
+  expect('data' in face && face.data instanceof Blob ? new Uint8Array(await face.data.arrayBuffer()) : null).toEqual(fontBytes);
   expect(document.head.innerHTML).toBe(original);
 });
 
-function selectWorkerText() {
+async function selectWorkerText() {
+  const session = binding!.session;
   const snapshot = binding!.viewStore.getSnapshot();
-  snapshot.workerSelection = { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 3 } };
+  const selection = { anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 3 } };
+  await session.submit('select', { selection }, { fence: true }).ack;
+  snapshot.workerSelection = selection;
   snapshot.editState = { ...snapshot.editState!, toolbar: {
     paraId: 'a', bold: false, italic: false, underline: false, strike: false, superscript: false, subscript: false,
     fontFamily: 'Calibri', fontSize: 22, color: null, highlight: null, styleId: null, alignment: null,
@@ -1702,6 +1721,9 @@ function selectWorkerText() {
 }
 
 test('a script typed after open loads its fallback face once and a covered script loads nothing', async () => {
+  const fixtureBlob = globalThis.Blob;
+  globalThis.Blob = NativeBlob as typeof Blob;
+  restorers.push(() => { globalThis.Blob = fixtureBlob; });
   fontRequirements = [{ key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false }];
   const measure = spyOn(measurement, 'createRustMeasureSource').mockImplementation(({ engine }) => {
     let chains: Record<string, number[]> = {};
@@ -1737,10 +1759,11 @@ test('a script typed after open loads its fallback face once and a covered scrip
   await hint();
   await waitFor(() => expect(environments()).toHaveLength(opened + 1));
   const { faces, chains } = environments().at(-1)!;
-  expect(chains['calibri|0|0']!.map(slot => {
+  expect(await Promise.all(chains['calibri|0|0']!.map(async slot => {
     const face = faces[slot]!;
-    return 'data' in face ? new TextDecoder().decode(face.data).trim() : null;
-  })).toEqual(['calibri|0|0', 'cjk-jp']);
+    if (!('data' in face)) return null;
+    return new TextDecoder().decode(face.data instanceof Uint8Array ? face.data : await face.data.arrayBuffer()).trim();
+  }))).toEqual(['calibri|0|0', 'cjk-jp']);
   const before = asked();
   const second = performance.now();
   await hint();
@@ -1773,7 +1796,7 @@ test('a requirements hint during a toolbar font pick waits for the pick instead 
   await waitFor(() => expect(binding).toBeDefined());
   const worker = workers[0]!;
   const { session, incarnation, epoch } = worker.initial!;
-  selectWorkerText();
+  await selectWorkerText();
   let picked: Promise<unknown> | undefined;
   await act(async () => { picked = ref.current!.commands.execute('fontFamily', { family: 'Picked' }); });
   await waitFor(() => expect(picking).toBe(true));
@@ -1786,11 +1809,10 @@ test('a requirements hint during a toolbar font pick waits for the pick instead 
   expect(requests.filter(request => request.type === 'fontRequirements')).toHaveLength(asked);
   release();
   await act(async () => { await picked; });
-  const environments = () => requests.flatMap(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment'
-    ? [(request.command.payload as yrs.DocxCommandPayloads['setFontEnvironment']).families] : []);
-  expect(environments()[0]).toContain('Picked');
+  const pick = requests.find(request => request.type === 'edit' && request.command.kind === 'formatRange');
+  expect(pick).toMatchObject({ command: { payload: { fontEnvironment: { families: expect.arrayContaining(['Picked']) } } } });
   await waitFor(() => expect(requests.filter(request => request.type === 'fontRequirements')).toHaveLength(asked + 1));
-  await waitFor(() => expect(environments()).toHaveLength(2));
+  await waitFor(() => expect(requests.filter(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment')).toHaveLength(1));
 });
 
 test('an aborted toolbar font pick whose loader never settles no longer holds font refreshes back', async () => {
@@ -1814,7 +1836,7 @@ test('an aborted toolbar font pick whose loader never settles no longer holds fo
   await waitFor(() => expect(binding).toBeDefined());
   const worker = workers[0]!;
   const { session, incarnation, epoch } = worker.initial!;
-  selectWorkerText();
+  await selectWorkerText();
   await act(async () => { void ref.current!.commands.execute('fontFamily', { family: 'Picked' }); });
   await waitFor(() => expect(picking).toBe(true));
   view.rerender(<DocxEditor {...peerlessProps} ref={ref} measurementFontProvider={{ resolve: () => undefined }} />);
@@ -1847,16 +1869,16 @@ test('a toolbar font pick the worker refuses leaves its fonts uncovered for the 
   const worker = workers[0]!;
   const { session, incarnation, epoch } = worker.initial!;
   const environments = () => requests.filter(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment').length;
-  selectWorkerText();
+  await selectWorkerText();
   worker.refuseNextEdit = true;
   await act(async () => { expect(await ref.current!.commands.execute('fontFamily', { family: 'Picked' })).toMatchObject({ ok: false }); });
-  expect(environments()).toBe(1);
+  expect(environments()).toBe(0);
   fontRequirements = [{ key: 'calibri|0|0', family: 'Calibri', bold: false, italic: false },
     { key: 'picked|0|0', family: 'Picked', bold: false, italic: false }];
   await act(async () => {
     worker.onmessage?.({ data: { id: 0, ok: true, fontRequirementsHint: { session, incarnation, epoch } } } as MessageEvent<DocxEngineWorkerResponse>);
   });
-  await waitFor(() => expect(environments()).toBe(2));
+  await waitFor(() => expect(environments()).toBe(1));
 });
 
 test('peerless shell ref and plugin readiness use worker state', async () => {
