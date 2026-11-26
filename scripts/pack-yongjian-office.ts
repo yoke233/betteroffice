@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +35,8 @@ for (const name of packages) {
   run('node', workspace, ['--input-type=module', '-e', `import { build } from 'tsup'; await build({ dts: false });${shortcuts}`]);
   if (name === 'docx') run(process.execPath, workspace, ['scripts/copy-assets.ts']);
   await releaseDist(name, path => /\.d\.[cm]?ts$/u.test(path) || (name === 'docx-react' && path === 'package/dist/styles.css'));
-  run(process.execPath, workspace, ['pm', 'pack', '--ignore-scripts', '--destination', output, '--filename', `${name}.tgz`]);
+  const { version } = await Bun.file(join(workspace, 'package.json')).json();
+  run(process.execPath, workspace, ['pm', 'pack', '--ignore-scripts', '--destination', output]);
+  renameSync(join(output, `betteroffice-${name}-${version}.tgz`), join(output, `${name}.tgz`));
 }
 writeFileSync(join(output, 'source.json'), `${JSON.stringify({ commit: revision.stdout.toString().trim() }, null, 2)}\n`);
