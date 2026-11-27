@@ -235,8 +235,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       throw error;
     } finally { if (capture) printCaptures.current.delete(capture); }
   }, [props.onPrint, reportRecoverableError]);
-  const prepareFontFamily = useRef<(family: string) => Promise<DocxFontEnvironment>>(async () => { throw new Error('Worker fonts are unavailable'); });
+  const prepareFontFamily = useRef<(family: string) => Promise<DocxFontEnvironment | void>>(async () => { throw new Error('Worker fonts are unavailable'); });
   const pickedFonts = useRef(new WeakMap<DocxFontEnvironment, { source: object; requirements: ResidentFontRequirement[];
+    signature: string; provider: DocxEditorProps['measurementFontProvider'];
     covers?: (requirements: ResidentFontRequirement[]) => boolean }>());
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
@@ -256,7 +257,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     fontEnvironmentApplied: (environment: DocxFontEnvironment) => {
       const picked = pickedFonts.current.get(environment);
       const opened = fontSource.current;
-      if (picked && opened === picked.source) { opened.requirements = picked.requirements; opened.covers = picked.covers; }
+      if (picked && opened === picked.source) {
+        opened.signature = picked.signature; opened.provider = picked.provider;
+        opened.requirements = picked.requirements; opened.covers = picked.covers; opened.confirmedChains = environment.chains;
+      }
     } };
   const revealParagraph = useRef<ReturnType<typeof useWorkerNavigation>['revealParagraph']>(async () => false);
   const createOwned = () => {
@@ -504,6 +508,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const renderEnvironment = useRef({ theme: null as DocxEditorProps['theme'], requested: '' });
   const fontSource = useRef<{ document: Document; layoutInput: string; families: string[]; initial: DocxFontEnvironment;
     requirements: ResidentFontRequirement[]; signature: string | null; provider: DocxEditorProps['measurementFontProvider'];
+    confirmedChains?: DocxFontEnvironment['chains'];
     covers?: (requirements: ResidentFontRequirement[]) => boolean;
     initialRequirements: ResidentFontRequirement[]; initialCovers?: (requirements: ResidentFontRequirement[]) => boolean;
     /** Set once the engine refused a sliced face: later environments carry whole faces, the next one even if covered. */
@@ -944,6 +949,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           const accepted = outcome.status !== 'refused' && outcome.status !== 'cancelled';
           if (accepted && active.current === current && fontSource.current === opened && worker.current === client) {
             opened.signature = signature; opened.provider = provider; opened.requirements = requirements; opened.covers = covers; opened.initial.faces.length = 0;
+            opened.confirmedChains = payload.chains;
             if (whole) opened.wholeFaces = 'sent';
           }
           if (!isCurrent()) return;
@@ -984,21 +990,38 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       await current.binding.admission.whenCompositionSettled?.();
       await current.binding.session.flush();
       abort.signal.throwIfAborted();
-      const requirements = JSON.parse(await client.fontRequirements(opened.layoutInput)) as ResidentFontRequirement[];
-      const own = [...requirements];
-      for (const bold of [false, true]) for (const italic of [false, true]) {
+      const own = JSON.parse(await client.fontRequirements(opened.layoutInput)) as ResidentFontRequirement[];
+      const requirements = [...own];
+      const { fonts, measurementFontProvider: provider } = settings.current;
+      const signature = JSON.stringify(fonts ?? []);
+      const state = current.binding.viewStore.getSnapshot().editState;
+      const formatting = state?.tableContext?.hasMultiCellSelection ? undefined
+        : state?.toolbar?.hasSelection ? state.toolbar : state?.effectiveFormatting ?? state?.toolbar;
+      const weights = typeof formatting?.bold === 'boolean' ? [formatting.bold] : [false, true];
+      const styles = typeof formatting?.italic === 'boolean' ? [formatting.italic] : [false, true];
+      let registered = true;
+      for (const bold of weights) for (const italic of styles) {
         const key = `${family.toLowerCase()}|${bold ? 1 : 0}|${italic ? 1 : 0}`;
-        if (!requirements.some(entry => entry.key === key)) requirements.push({ key, family, bold, italic });
+        registered &&= !!opened.confirmedChains?.[key]?.length;
+        if (!own.some(entry => entry.key === key)) {
+          // The next document read will include this family again after the edit.
+          requirements.push(opened.requirements.find(entry => entry.key === key) ?? { key, family, bold, italic });
+        }
+      }
+      if (registered && opened.signature === signature && opened.provider === provider &&
+        opened.wholeFaces !== 'pending' && !uncoveredFontRequirements(opened.requirements, own, opened.covers)) {
+        abort.signal.throwIfAborted();
+        return;
       }
       const embedded = await extractEmbeddedFontFaces(opened.document);
       let covers: ((requirements: ResidentFontRequirement[]) => boolean) | undefined;
-      const payload = await prepareWorkerFontEnvironment({ fonts: settings.current.fonts,
+      const payload = await prepareWorkerFontEnvironment({ fonts,
         runtime: client.fontRuntime, progressive: opened.wholeFaces === false,
-        provider: settings.current.measurementFontProvider, embedded, requirements, own, families: [...opened.families, family],
+        provider, embedded, requirements, own, families: [...opened.families, family],
         compat: opened.document.package.settings?.compatibilityFlags, signal: abort.signal, onCoverage: check => { covers = check; } });
       if (active.current !== current || fontSource.current !== opened || worker.current !== client) throw new Error('Document was replaced');
       abort.signal.throwIfAborted();
-      pickedFonts.current.set(payload, { source: opened, requirements, covers });
+      pickedFonts.current.set(payload, { source: opened, requirements, covers, signature, provider });
       return payload;
     } finally {
       if (refresh.pick === abort.signal) {

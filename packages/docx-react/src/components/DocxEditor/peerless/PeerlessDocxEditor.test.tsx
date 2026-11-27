@@ -1431,14 +1431,67 @@ test('an edit that brings a picked default family into the requirements sends no
   const init = requests.find(request => request.type === 'commandInit');
   if (init?.type !== 'commandInit') throw new Error('command initialization missing');
   expect(JSON.parse(init.request.extras).fontChains).not.toHaveProperty(PARAGRAPH_MARK);
-  selectWorkerText();
-  await act(async () => { await ref.current!.commands.execute('fontFamily', { family: 'Calibri' }); });
+  await selectWorkerTextForFontPick();
+  await act(async () => { expect(await ref.current!.commands.execute('fontFamily', { family: 'Calibri' })).toMatchObject({ ok: true }); });
   await waitFor(() => expect(fontEnvironmentChains()).toHaveLength(1));
-  expect(fontEnvironmentChains()[0]).toHaveProperty('calibri|0|0');
+  expect(Object.keys(fontEnvironmentChains()[0]!).filter(key => key.startsWith('calibri|'))).toEqual(['calibri|0|0']);
   await hintFontRequirements([arialRequirement, calibriRequirement]);
   expect(fontEnvironmentChains()).toHaveLength(1);
   expect(fontEnvironmentChains()[0]).not.toHaveProperty(PARAGRAPH_MARK);
 });
+
+test('a mixed-weight italic selection prepares both italic faces of the picked family', async () => {
+  fontRequirements = [arialRequirement];
+  const bundled = Uint8Array.of(21, 22).buffer;
+  const ref = createRef<DocxEditorRef>();
+  render(<DocxEditor {...peerlessProps} ref={ref} measurementFontProvider={{ resolve: () => async () => bundled }} />);
+  await waitFor(() => expect(binding).toBeDefined());
+  await selectWorkerTextForFontPick();
+  const toolbar = binding!.viewStore.getSnapshot().editState!.toolbar!;
+  toolbar.bold = 'mixed';
+  toolbar.italic = true;
+  await act(async () => { expect(await ref.current!.commands.execute('fontFamily', { family: 'Calibri' })).toMatchObject({ ok: true }); });
+  expect(Object.keys(fontEnvironmentChains()[0]!).filter(key => key.startsWith('calibri|')).sort()).toEqual(['calibri|0|1', 'calibri|1|1']);
+});
+
+test('alternating CJK font picks reuse both confirmed chains but register an unseen style', async () => {
+  const arial = { ...arialRequirement, scripts: ['cjk-sc' as const] };
+  const calibri = { ...calibriRequirement, scripts: ['cjk-sc' as const] };
+  fontRequirements = [arial];
+  const bundled = Uint8Array.of(21, 22).buffer;
+  const ref = createRef<DocxEditorRef>();
+  render(<DocxEditor {...peerlessProps} ref={ref} measurementFontProvider={{ resolve: () => async () => bundled }} />);
+  await waitFor(() => expect(binding).toBeDefined());
+  const pick = async (family: string, bold = false) => {
+    await selectWorkerTextForFontPick();
+    binding!.viewStore.getSnapshot().editState!.toolbar!.bold = bold;
+    await act(async () => { expect(await ref.current!.commands.execute('fontFamily', { family })).toMatchObject({ ok: true }); });
+  };
+  await pick('Calibri');
+  fontRequirements = [calibri];
+  await pick('Arial');
+  fontRequirements = [arial];
+  const before = requests.length;
+  await pick('Calibri');
+  fontRequirements = [calibri];
+  await pick('Arial');
+  fontRequirements = [arial];
+  await pick('Calibri');
+  expect(requests.slice(before).flatMap(request => request.type === 'edit' && request.command.kind !== 'select'
+    ? [request.command.kind] : [])).toEqual(['formatRange', 'formatRange', 'formatRange']);
+  await pick('Calibri', true);
+  expect(fontEnvironmentChains()).toHaveLength(3);
+  expect(fontEnvironmentChains().at(-1)).toHaveProperty('calibri|1|0');
+});
+
+async function selectWorkerTextForFontPick() {
+  await act(async () => {
+    await binding!.session.submit('select', { selection: {
+      anchor: { story: 'body', paraId: 'a', offset: 0 }, focus: { story: 'body', paraId: 'a', offset: 13 },
+    } }, { fence: true }).ack;
+  });
+  selectWorkerText();
+}
 
 test('a declined source cut previews the whole source before the command session', async () => {
   refuseCut = true;
